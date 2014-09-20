@@ -2,4 +2,4 @@ Welcome to the rlwrap wiki!
 
 Documentation:
 
-- rlwrap manpage
+- rlwrap https://github.com/hanslub42/rlwrap/wiki/rlwrap-manpage[manpage]
