@@ -2,5 +2,5 @@ Welcome to the rlwrap wiki!
 
 Documentation:
 
-- rlwrap https://github.com/hanslub42/rlwrap/wiki/rlwrap-manpage[manpage]
-- RlwrapFilter.pm https://github.com/hanslub42/rlwrap/wiki/RlwrapFilter.pm-manpage[manpage]
+- https://github.com/hanslub42/rlwrap/wiki/rlwrap-manpage[rlwrap] manual
+- https://github.com/hanslub42/rlwrap/wiki/RlwrapFilter.pm[RlwrapFilter.{pm,py}] manual
