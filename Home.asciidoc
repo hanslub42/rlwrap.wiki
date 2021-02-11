@@ -3,4 +3,4 @@ Welcome to the rlwrap wiki!
 Documentation:
 
 - https://github.com/hanslub42/rlwrap/wiki/rlwrap-manpage[rlwrap] manual
-- https://github.com/hanslub42/rlwrap/wiki/RlwrapFilter.pm[RlwrapFilter] manual
+- https://github.com/hanslub42/rlwrap/wiki/RlwrapFilter.pm-manpage[RlwrapFilter] manual
