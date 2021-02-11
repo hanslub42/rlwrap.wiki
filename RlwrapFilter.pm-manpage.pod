@@ -15,24 +15,34 @@ require Exporter;
 require AutoLoader;
 @ISA = qw(Exporter AutoLoader);
 
-@EXPORT = qw(TAG_INPUT TAG_OUTPUT TAG_HISTORY TAG_COMPLETION TAG_PROMPT);
+@EXPORT = qw(TAG_INPUT TAG_OUTPUT TAG_HISTORY TAG_COMPLETION TAG_PROMPT TAG_HOTKEY TAG_SIGNAL DEBUG_FILTERING DEBUG_RANDOM_DELAY);
 $VERSION = '0.01';
 
 use Carp;
 
 # constants for every tag we know about
+use constant MAX_TAG                           => 255;
 use constant TAG_INPUT                         => 0;
 use constant TAG_OUTPUT                        => 1;
 use constant TAG_HISTORY                       => 2;
 use constant TAG_COMPLETION                    => 3;
 use constant TAG_PROMPT                        => 4;
+use constant TAG_HOTKEY                        => 5;
+use constant TAG_SIGNAL                        => 6;
+use constant TAG_WHAT_ARE_YOUR_INTERESTS       => 127;
 use constant TAG_IGNORE                        => 251;
 use constant TAG_ADD_TO_COMPLETION_LIST        => 252;
 use constant TAG_REMOVE_FROM_COMPLETION_LIST   => 253;
 use constant TAG_OUTPUT_OUT_OF_BAND            => 254;
 use constant TAG_ERROR                         => 255;
 
+# to bitwise AND with $ENV{RLWRAP_DEBUG}, the value of the rlwrap --debug option:
+use constant DEBUG_FILTERING                   => 16;
+use constant DEBUG_RANDOM_DELAY                => 1024;
+
 use constant REJECT_PROMPT                    => "_THIS_CANNOT_BE_A_PROMPT_";
+
+
 
 # we want to behave differently when running outside rlwrap
 my $we_are_running_under_rlwrap = defined $ENV{RLWRAP_COMMAND_PID};
@@ -88,7 +98,7 @@ sub new {
   my $self = {};
   my @accessors = qw(initialiser help_text input_handler
 		   output_handler prompt_handler echo_handler
-		   message_handler history_handler completion_handler
+		   message_handler history_handler hotkey_handler completion_handler signal_handler
 		   echo_handler message_handler cloak_and_dagger_verbose
 		   cumulative_output prompts_are_never_empty
 		   minimal_rlwrap_version);
@@ -114,9 +124,8 @@ sub run {
 
     while(1) {
 	my ($tag, $message) = read_message();
-
         $message = when_defined $self -> message_handler, "$message", $tag; # ignore return value
-	my $response;
+	my $response = $message; # a response that is identical to the message signals: don't do anything
 
 	if ($tag == TAG_INPUT) {
 	  $response = when_defined $self -> input_handler, "$message";
@@ -124,34 +133,37 @@ sub run {
 	  $response = $self -> handle_output($message);
 	} elsif ($tag == TAG_HISTORY) {
 	  $response = when_defined $self -> history_handler, "$message";
-	} elsif ($tag == TAG_COMPLETION) {
-	  my ($line, $prefix, $completions, @completions);
-	  if ($self -> completion_handler) {
-	    $message =~ s/[ ]+$//; # eat final space
-	    ($line, $prefix, $completions) = split /\t/, $message;
-	    @completions = split / /, $completions;
-	    @completions = &{$self -> completion_handler}($line, $prefix, @completions);
-	    $response = "$line\t$prefix\t". (join ' ', @completions) . " ";
-	  } else {
-	    $response = $message;
-	  }
+        } elsif ($tag == TAG_HOTKEY and $self -> hotkey_handler) {
+            my @params = split_rlwrap_message($message);
+            my @result = &{$self -> hotkey_handler}(@params);
+            $response = merge_fields(@result);
+	} elsif ($tag == TAG_COMPLETION and $self -> completion_handler) {
+          my ($line, $prefix, @completions) = split_rlwrap_message($message);
+          @completions = &{$self -> completion_handler}($line, $prefix, @completions);
+	  $response = merge_fields($line, $prefix, @completions); # The handler only returns a (revised) list of completions. We add the (original) $line and $prefix
 	} elsif ($tag == TAG_PROMPT) {
 	  if ($message eq REJECT_PROMPT or
 	      ($self -> {prompts_are_never_empty} and $message eq "")) {
-			write_message($tag,REJECT_PROMPT);
+			write_message($tag, REJECT_PROMPT);
 			# don't update <previous_tag> and don't reset <cumulative_input>
 			next;
-		}
-	  $self->{cumulative_output} =~ s/(?<![^\n])[^\n]*$// #  s/[^\n]*$// takes way too long on big strings, what is the optimal regex to do this?
-            if $ENV{RLWRAP_IMPATIENT}; # chop off prompt from cumulative_output
+                      }
+
+          if ($ENV{RLWRAP_IMPATIENT} and  $self->{cumulative_output} !~ /\n$/) { # cumulative output contains prompt: chop it off!
+            $self->{cumulative_output} =~ s/(?<![^\n])[^\n]*$//                  # s/[^\n]*$// takes way too long on big strings,
+                                                                                 # what is the optimal regex to do this?
+          }
 
 	  $response = when_defined $self -> prompt_handler, "$message";
 	  croak "prompts may not contain newlines!" if $response =~ /\n/;
-	} else {
-	  $response = $message; # No error message, compatible with future rlwrap
-	                        # versions that may define new tag types
-	}
+        } elsif ($tag == TAG_SIGNAL) {
+	  $response = when_defined($self -> signal_handler, $message);
+        } elsif ($tag == TAG_WHAT_ARE_YOUR_INTERESTS) {
+          $response = $self -> add_interests($message);
+        }
 
+
+        # shouldn't the next "and" be an  "or"? @@@
 	unless (out_of_band($tag) and ($tag == TAG_PROMPT and $response eq REJECT_PROMPT)) {
           $self -> {previous_tag} = $tag;
           $self -> {previous_message} = $message;
@@ -175,6 +187,28 @@ sub when_defined($@) {
     return $_;
   }
 }
+
+# When the filter starts, it tells rlwrap its interests as a string 'yyny..' (1 + TAG_MAX chars, 1 for each tag)
+# when receiving a message 'nnynn...' the follwoing function changes 'n' to 'y' for those message types that the
+# filter handles,so that at the end of the pipeline the message reflects the interests of all filters in the
+# pipeline
+sub add_interests {
+  my ($self, $message) = @_;
+  my @interested = split //, $message;
+  for (my $tag = 0; $tag < @interested; $tag++) {
+    next if $interested[$tag] eq 'y'; # a preceding filter in the pipeline has already shown interest
+    $interested[$tag] = 'y'
+      if ($tag == TAG_INPUT      and $self -> input_handler)
+      or ($tag == TAG_OUTPUT     and ($self -> output_handler or $self -> echo_handler)) # echo is the first OUTPUT after INPUT
+      or ($tag == TAG_HISTORY    and ($self -> history_handler or $self -> echo_handler)) # to determine which OUTPUT is echo, we need to see INPUT
+      or ($tag == TAG_COMPLETION and $self -> completion_handler)
+      or ($tag == TAG_PROMPT     and $self -> prompt_handler)
+      or ($tag == TAG_HOTKEY     and $self -> hotkey_handler)
+      or ($tag == TAG_SIGNAL     and $self -> signal_handler);
+  }
+  return join '', @interested;
+}
+
 
 sub out_of_band {
   my($tag) = @_;
@@ -248,8 +282,9 @@ sub read_patiently {
   my $result;
   while($already_read < $count) {
     my $nread = sysread($fh, $result, $count-$already_read, $already_read);
-    if ($nread == 0) {
-      exit 0;
+    if ($nread == 0) { # rlwrap (or the rlwrapped command) has put down the
+                       # telephone - we're going to die anyway. Don't complain.
+      exit(0);
     } elsif ($nread < 0) {
       die_with_errormessage("error reading: $!");
     }
@@ -266,7 +301,7 @@ sub write_patiently {
   while($already_written < $count) {
     my $nwritten = syswrite($fh, $buffer, $count-$already_written, $already_written);
     if ($nwritten <= 0) {
-      die_with_errormessage("error writing: $!");
+      die_with_errormessage("error writing: $!\n");
     }
     $already_written += $nwritten;
   }
@@ -276,7 +311,6 @@ sub write_patiently {
 # read message (tag, length word and contents) from FILTER_IN
 sub read_message {
   return read_from_stdin() unless $we_are_running_under_rlwrap;
-
   my $tag = unpack("C", read_patiently(*FILTER_IN,1));
   my $length = unpack("L",read_patiently(*FILTER_IN,4));
   my $message = read_patiently(*FILTER_IN, $length);
@@ -302,6 +336,8 @@ sub read_from_stdin {
     print $prompt;
     ($tagname, $message) = (<STDIN> =~ /(\S+) (.*?)\r?\n/);
     exit unless $tagname;
+    $message =~ s/\\t/\t/g; # allow TABs to be input as '\t'
+    $message =~ s/\\n/\n/g; # the same for newlines
     $tag = name2tag(undef, $tagname); # call as function, not method
     $prompt = "again > ";
   }
@@ -350,11 +386,26 @@ sub cloak_and_dagger {
 }
 
 
+# Commands return messages asynchronously and may time out
+# when invoked by multiple `cloak_and_dagger`. You may want to
+# drop their unused output at some later time:
+
+# rlwrap_filter.cloak_and_dagger($command1, $prompt, $timeout)
+# rlwrap_filter.cloak_and_dagger($command2, $prompt, $timeout) ...
+# sleep(1)
+# rlwrap_filter.vacuum_stale_message($prompt,  $timeout)
+
+sub vacuum_stale_message {
+  my ($self, $prompt, $timeout) = @_;
+  return read_until(*CMD_OUT, $prompt, $timeout);
+}
+
+
 
 sub tag2name {
   my ($self, $tag) = @_;
   for my $name (qw(TAG_REMOVE_FROM_COMPLETION_LIST TAG_ADD_TO_COMPLETION_LIST TAG_INPUT TAG_PROMPT TAG_COMPLETION
-		   TAG_HISTORY TAG_OUTPUT_OUT_OF_BAND TAG_ERROR  TAG_IGNORE TAG_OUTPUT)) {
+		   TAG_HOTKEY TAG_SIGNAL TAG_HISTORY TAG_WHAT_ARE_YOUR_INTERESTS  TAG_OUTPUT_OUT_OF_BAND TAG_ERROR  TAG_IGNORE TAG_OUTPUT)) {
     return $name if (eval "$tag == $name");
   }
   croak "unknown tag $tag";
@@ -373,11 +424,24 @@ sub send_output_oob {
 }
 
 
-
 sub  send_ignore_oob {
   my ($self, $text) = @_;
   write_message(TAG_IGNORE, $text);
 }
+
+sub tweak_readline_oob {
+  my ($self, $rl_tweak, @args) = @_;
+  my %nargs = (rl_variable_bind => 2,
+               rl_completer_word_break_characters => 1,
+               rl_completer_quote_characters => 1,
+               rl_filename_completion_desired => 1);
+               # the list can be extended in future versions
+
+  die "tweak_readline_oob() called with unknown readline function or variable '$rl_tweak'\n" unless  $nargs{$rl_tweak};
+  die "tweak_readline_oob($rl_tweak,...) should be called with $nargs{$rl_tweak} more args\n" if @args != $nargs{$rl_tweak};
+  $self -> send_ignore_oob("@" . join("::", ($rl_tweak, @args, "\n")));
+}
+
 
 sub die_with_error_message {
   my ($error_message) = @_;
@@ -427,6 +491,33 @@ sub name {
   return $name;
 }
 
+use constant DIGIT_NUMBER => 8; # This has to be the same number as DIGITS_NUMBER  in src/string_utils.c:914
+
+
+sub split_rlwrap_message {
+  my ($message) = @_;
+  my @fields = ();
+
+  while(length($message) != 0){
+    my $lenstr = substr($message, 0, DIGIT_NUMBER, "");
+    my $len = hex($lenstr);
+    my $field = substr($message, 0, $len, "");
+    push(@fields, $field);
+  }
+  return @fields;
+}
+
+sub merge_fields {
+  my (@fields) = @_;
+  my $message = "";
+
+  foreach my $field (@fields) {
+    my $lenstr = sprintf("%0" . DIGIT_NUMBER . "x", length($field));
+    $message = $message . $lenstr . $field;
+  }
+  return $message;
+}
+
 
 1
 
@@ -452,7 +543,7 @@ RlwrapFilter - Perl class for B<rlwrap> filters
 
 =head1 DESCRIPTION
 
-B<rlwrap> (1) (L<http://utopia.knoware.nl/~hlub/uck/rlwrap>) is a tiny
+B<rlwrap> (1) (L<https://github.com/hanslub42/rlwrap>) is a tiny
 utility that sits between the user and any console command, in order
 to bestow readline capabilities (line editing, history recall) to
 commands that don't have them.
@@ -462,10 +553,16 @@ aspect of rlwrap's interaction with the user: changing the history,
 re-writing output and input, calling a pager or computing completion
 word lists from the current input.
 
+Filters can be combined in a pipeline using the special B<pipeline> filter.
+
 B<RlwrapFilter> makes it very simple to write rlwrap
 filters in perl. A filter only needs to instantiate a RlwrapFilter
 object, change a few of its default handlers and then call its 'run'
 method.
+
+There is also a Python 3 module B<rlwrapfilter.py>, distributed
+together with B<rlwrap>, that provides  more or less the same API as
+its B<perl> counterpart.
 
 =head1 PUBLIC METHODS
 
@@ -483,15 +580,34 @@ Return a new RlwrapFilter object.
 
 =head2 SETTING/GETTING HANDLERS
 
-Handlers are user-defined callbacks that get called from the
-'run' method with a message  (i.e. the un-filtered input,
-output, prompt) as their first argument. For convenience, $_ is set to the same
-value. They should return the re-written message text. They get called
-in a fixed cyclic order: prompt, completion, history, input, echo,
-output, prompt, ... etc ad infinitum. Rlwrap may always skip a handler when in direct mode,
-on the other hand, completion and output handlers may get called more
+Handlers are user-defined callbacks that specify one or more of an
+RlwrapFilter object's handler methods (handle_input, handle_prompt)
+They get called from the 'run' method in response to a message sent
+from B<rlwrap>.  Messages consist of a tag indicating which handler
+should be called (e.g. TAG_INPUT, TAG_HISTORY) and the message
+text. Usually, a filter overrides only one or at most two methods.
+
+=head2 CALLING CONVENTIONS
+
+In many cases (e.g. TAG_INPUT, TAG_OUTPUT, TAG_PROMPT) the message
+text is a simple string. Their handlers are called with the message
+text (i.e. the un-filtered input, output, prompt) as their only
+argument. For convenience, $_ is set to the same value. They should
+return the re-written message text.
+
+Some handlers (those for TAG_COMPLETION and TAG_HOTKEY) are a little
+more complex: their message text (accessible via $_) is a
+tab-separated list of fields; they get called with multiple arguments
+and are evaluated in list context.
+
+
+The message handlers are called in a fixed cyclic order: prompt,
+completion, history, input, echo, output, prompt, ... etc ad
+infinitum. Rlwrap may always skip a handler when in direct mode; on
+the other hand, completion and output handlers may get called more
 than once in succession. If a handler is left undefined, the result is
-as if the message text were returned unaltered.
+as if the message text were returned unaltered (in fact, B<rlwrap> knows
+when this is the case and won't even bother to send the message)
 
 It is important to note that the filter, and hence all its handlers,
 are bypassed when I<command> is in direct mode, i.e. when it asks for
@@ -523,10 +639,10 @@ method or "reject" the prompt (cf. the B<prompt_rejected> method)
 
 =item $handler = $f -> completion_handler, $f -> completion_handler(\&handler)
 
-The completion handler gets called with the the entire input line, the
-prefix (partial word to complete), and rlwrap's own completion list as
-arguments. It should return a (possibly revised) list of completions.  As
-an example, suppose the user has typed "She played for
+The completion handler gets called with three arguments: the entire input
+line, the prefix (partial word to complete), and rlwrap's own completion list.
+It should return a (possibly revised) list of completions.
+As an example, suppose the user has typed "She played for
 AE<lt>TABE<gt>". The handler will be called like this:
 
      myhandler("She played for A", "A", "Arsenal", "Arendal", "Anderlecht")
@@ -539,10 +655,43 @@ Every input line is submitted to this handler, the return value is put
 in rlwrap's history. Returning an empty or undefined value will keep
 the input line out of the history.
 
+=item $handler = $f -> hotkey_handler, $f -> hotkey_handler(\&handler)
+
+If, while editing an input line, the user presses a key that is bound
+to "rlwrap_hotkey" in B<.inputrc>, the handler is called with five
+arguments: the hotkey, the prefix (i.e.  the part of the current input
+line before the cursor), the remaining part of the input line
+(postfix), the history as one string ("line 1\nline 2\n...line N", and
+the history position. It has to return a similar list, except that the
+first element will be printed in the "echo area" if it is changed from
+its original value.
+
+
+B<Example:> if the current input line is  "pea soup" (with the cursor on the
+space), and the user presses CTRL+P, which happens to be bound to "rlwrap-hotkey"
+in B<.inputrc>, the handler is called like this:
+
+    my_handler("\0x10", "pea", " soup", "tomato soup\nasparagus..", 12) # 16 = CTRL-P
+
+If you prefer peanut soup, the handler should return
+
+    ("Mmmm!", "peanut", " soup", "asparagus..", 11)
+
+after which the input line will be "peanut soup" (with the cursor
+again on the space), the echo area will display "Mmmm!", and any reference
+to inferior soups will have been purged from the history.
+
+If the returned input line ends with a newline B<rlwrap> will immediately
+accept the result.
+
+
+
 =item $handler = $f -> input_handler, $f -> input_handler(\&handler)
 
-Every input line is submitted to this handler, The handler's return
-value is written to I<command>'s pty (pseudo-terminal).
+Every input line (which may consist of multiple \n-separated lines,
+when using bracketed paste) is submitted to this handler, The
+handler's return value is written to I<command>'s pty
+(pseudo-terminal).
 
 =item $handler = $f -> echo_handler, $f -> echo_handler(\&handler)
 
@@ -584,6 +733,16 @@ be echoed back preceded by a continuation prompt; it is up to the
 output handler what to do with it.
 
 
+=item $handler = $f -> signal_handler, $f -> signal_handler(\&handler)
+
+As B<rlwrap> is transparent to signals, signals get passed on to I<command>.
+This handler gets called (as handler($signo)) for signals SIGHUP, SIGINT,
+SIGQUIT, SIGTERM, SIGCONT, SIGUSR1, SIGUSR2, and SIGWINCH, before the signal is delivered.
+It receives (and should return) $signo as a string. The returned signal is delivered to
+I<command>; return "0" to ignore the signal altogether. Output can be written out-of-band (to B<rlwrap>) or
+cloak_and_dagger (to I<command>, see below)
+
+
 =item $handler = $f -> message_handler, $f -> message_handler(\&handler)
 
 This handler gets called (as handler($message, $tag)) for every
@@ -592,7 +751,10 @@ all other handlers. Its return value is ignored, but it may be useful
 for logging and debugging purposes. The $tag is an integer that can be
 converted to a tag name by the 'tag2name' method
 
+
 =back
+
+
 
 =head2 OTHER METHODS
 
@@ -644,7 +806,7 @@ Convert a valid tag name like "TAG_PROMPT" to a tag (an integer)
 
 =item $f -> send_output_oob($text)
 
-Make rlwrap display C<$text>. C<$text> is sent "out-of-band":
+Make rlwrap display C<$text>. C<$text> is sent "out-of-band" :
 B<rlwrap> will not see it until just  after it has sent the next
 message to the filter
 
@@ -652,6 +814,24 @@ message to the filter
 
 Send an out-of-band TAG_IGNORE message to rlwrap. B<rlwrap> will silently
 discard it, but it can be useful when debugging filters
+
+
+=item $f -> tweak_readline_oob($readline_function, @parameters)
+
+Send a specially formatted out-of-band message in order to tweak
+readline (i.e. to make B<rlwrap> call a B<readline> function or set a
+B<readline> variable). See the GNU B<Readline> documentation for details.
+
+At this moment, the following tweaks are recognised:
+
+    $filter -> tweak_readline_oob("rl_variable_bind", $rl_variable_name, $value);
+    # ... only for bindable readline variables like those in .inputrc
+    $filter -> tweak_readline_oob("rl_completer_word_break_characters", $chars);
+    $filter -> tweak_readline_oob("rl_completer_quote_characters", $chars);
+    $filter -> tweak_readline_oob("rl_filename_completion_desired", "0" or "1");
+
+The parameters should not contain "::" (two consecutive colons). This method can be called at any
+moment, even before $filter -> run
 
 =item $f -> add_to_completion_list(@words)
 
@@ -735,6 +915,10 @@ The protocol uses the following tags (tags E<gt> 128 are out-of-band)
  TAG_HISTORY     2
  TAG_COMPLETION  3
  TAG_PROMPT      4
+ TAG_HOTKEY      5
+ TAG_SIGNAL      6
+
+ TAG_WHAT_ARE_YOUR_INTERESTS     127
 
  TAG_IGNORE                      251
  TAG_ADD_TO_COMPLETION_LIST      252
@@ -744,9 +928,13 @@ The protocol uses the following tags (tags E<gt> 128 are out-of-band)
 
 
 To see how this works, you can eavesdrop on the protocol
-using the 'logger' filter.
+using the B<logger> filter.
 
 The constants TAG_INPUT, ... are exported by the RlwrapFilter.pm module.
+
+TAG_WHAT_ARE_YOUR_INTERESTS is only ever used internally, to prevent the exchange of messages that
+won't be handled by the filter anyway. It will be seen by the general message handler, and therefore show
+up (exactly once, at program start) in the output of e.g. the B<logger> filter.
 
 =head1 SIGNALS
 
@@ -780,7 +968,7 @@ die() within an eval() sets $@ as usual.
 
 Before calling a filter, B<rlwrap> sets the following environment variables:
 
-    RLWRAP_FILTERDIR      directory where RlwrapFilter.pm and most filters live (set by B<rlwrap>, can be
+    RLWRAP_FILTERDIR      directory where RlwrapFilter.pm and most filters live (set by rlwrap, can be
                           overridden by the user before calling rlwrap)
 
     PATH	          rlwrap automatically adds $RLWRAP_FILTERDIR to the front of filter's PATH
@@ -791,7 +979,7 @@ Before calling a filter, B<rlwrap> sets the following environment variables:
 
     RLWRAP_COMMAND_LINE   command line of the rlwrapped command
 
-    RLWRAP_IMPATIENT      whether rlwrap is in "impatient mode" (cf B<rlwrap (1)>). In impatient mode,
+    RLWRAP_IMPATIENT      whether rlwrap is in "impatient mode" (cf rlwrap (1)). In impatient mode,
                           the candidate prompt is filtered through the output handler (and displayed before
                           being overwritten by the cooked prompt).
 
@@ -799,8 +987,11 @@ Before calling a filter, B<rlwrap> sets the following environment variables:
 
     RLWRAP_OUTPUT_PIPE_FD File descriptor of output pipe. For internal use only
 
-    RLWRAP_MASTER_PTY_FD File descriptor of I<command>'s pty.
+    RLWRAP_MASTER_PTY_FD  File descriptor of command's pty.
 
+    RLWRAP_BREAK_CHARS    The characters rlwrap considers word-breaking (cf. the --break-chars option in rlwrap (1))
+
+    RLWRAP_DEBUG          The value of the --debug (-d) option given to rlwrap
 
 =head1 DEBUGGING FILTERS
 
@@ -817,7 +1008,7 @@ the B<logger> filter, using a pipeline:
 
 =head2 RUNNING WITHOUT B<rlwrap>
 
-When called by rlwrap, filters get their input from 
+When called by rlwrap, filters get their input from
 $RLWRAP_INPUT_PIPE_FD and write their output to
 $RLWRAP_OUTPUT_PIPE_FD, and expect and write messages consisting of a
 tag byte, a 32-bit length and the message proper. This is not terribly
@@ -827,13 +1018,18 @@ rlwrap), even if we set the RLWRAP_*_FD ourselves.
 Therefore, when run directly from the command line, a filter expects
 input messages on its standard input of the form
 
-TAG_PROMPT myprompt >
+  TAG_PROMPT myprompt >
 
-(i.a. a tag name, one space and a message followed by a newline) and it will respond in the
-same way on its standard output
+(i.a. a tag name, one space and a message followed by a newline. The
+message will not contain the final newline) and it will respond in the
+same way on its standard output. Of course, B<rlwrap> can help with the
+tedious typing of tag names:
 
+  rlwrap -f tagnames filter_to_be_debugged
+
+Because B<rlwrap> cannot put TABs and newlines in input lines, filters will
+convert '\t' and '\n' into TAB and newline when run directly from the command line.
 
 =head1 SEE ALSO
 
 B<rlwrap> (1), B<readline> (3)
-
