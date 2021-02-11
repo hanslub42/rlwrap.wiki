@@ -297,13 +297,12 @@ As filters have to follow a special protocol, shell commands like
 **sed** and **grep** cannot be used as **rwlrap** filters. They can,
 however, be converted into filters by the **makefilter** filter:
 
-rlwrap -z 'makefilter egrep -i --color "error|$"' command
+    rlwrap -z 'makefilter egrep -i --color "error|$"' command
 
 will color all occurrences of "error" (or "Error") in *command*'s
 output, while
 
-rlwrap -z 'makefilter --message-type history sed -e
-s"/whisky/lemonade/"' command
+    rlwrap -z 'makefilter --message-type history sed -e s"/whisky/lemonade/"' command
 
 sanitises your drinking history. Both filters can be combined using the
 **pipeline** filter, of course.
@@ -436,7 +435,7 @@ re-bound more sensibly by including lines like the following in your
 **\~/.inputrc**:
 
 ``` 
-   "\M-\ C-m" : rlwrap-accept-line-and-forget         # ESC-ENTER to accept but keep out of history
+   "\M-\C-m" : rlwrap-accept-line-and-forget         # ESC-ENTER to accept but keep out of history
    "\C-x"    : rlwrap-call-editor                    # CTRL-x e to edit (multi-line) input in editor of your choice 
     $if erl                                          # (only) for the Erlang shell:
        "\C-g": rlwrap-direct-keypress                # pass CTRL-g directly to enter 'user switch' command
