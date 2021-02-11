@@ -134,7 +134,7 @@ a completion word list.
 <!-- end list -->
 
   - When in readline mode, append *command*'s output (including echo'ed
-    user input) to  
+    user input) to  C
     *file* (creating *file* when it doesn't exist). 
 
 <!-- end list -->
@@ -283,7 +283,7 @@ displays information about *some\_filter*
 If *some\_filter* needs arguments, you should quote the whole filter
 command line:
 
-``` 
+``` C
 
     rlwrap -z 'some_filter args' command ...
     rlwrap -z 'pipeline filter1 ... : filter2 ... : ...' command ... 
@@ -309,34 +309,39 @@ sanitises your drinking history. Both filters can be combined using the
 
 # EXAMPLES
 
-  - Run **nc** (netcat) with command-line editing and history  
-    **rlwrap nc**
+  - Run **nc** (netcat) with command-line editing and history: 
+
+     ```rlwrap nc```
 
   - Wrap **smbclient** (which uses readline itself), keep passwords out
     of the history and don't interfere with pagers (like **less**)
-    called by smbclient.  
-    **rlwrap -aPassword: -N smbclient //PEANUT/C**
+    called by smbclient:  
+      
+    ```rlwrap -aPassword: -N smbclient //PEANUT/C**```
 
   - Wrap *sensitive\_app*, hide password from **ps** (if
     *sensitive\_app* does so) and keep all input that starts with a
     space out of history:  
-    **rlwrap -g '^ ' -U sensitive\_app --password MySeCrEt**
+
+    ```rlwrap -g '^ ' -U sensitive\_app --password MySeCrEt```
 
   - Wrap **gauche** (a Scheme interpreter) with a bold blue prompt,
     enable multi-line editing (using .scm as filename extension) and
     don't consider single quotes as quotes (so that the parentheses in
     e.g. (print 'q) match)   
-    **rlwrap -pBlue -m -M .scm -q'"' gosh "**
+    
+    ```rlwrap -pBlue -m -M .scm -q'"' gosh "```
 
   - Wrap **sqlite3**, use the **pipeto** filter to be able to pipe the
     output of SQL commands through **grep** and/or **less**, complete
-    (case-insensitively) on the SQL keywords in 'sql\_words'  
-    **rlwrap -a -z pipeto -i -f sql\_words sqlite3 contacts.db**
+    (case-insensitively) on the SQL keywords in 'sql\_words':
+    
+    ```rlwrap -a -z pipeto -i -f sql\_words sqlite3 contacts.db```
 
   - In a shell script, use **rlwrap** in 'one-shot' mode as a
-    replacement for **read**  
-    **order=$(rlwrap -pYellow -S 'Your pizza? ' -H past\_orders -P
-    Margherita -o cat)**
+    replacement for **read** : 
+    
+    ```order=$(rlwrap -pYellow -S 'Your pizza? ' -H past\_orders -P Margherita -o cat)```
 
 # DIRECT MODE AND READLINE MODE
 
