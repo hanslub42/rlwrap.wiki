@@ -272,11 +272,11 @@ a completion word list.
     the python one is very similar) A number of example filters are
     installed in the directory /usr/share/rlwrap/filters.
 
-rlwrap -z listing
+    ````rlwrap -z listing```
 
 lists all currently installed filters, while
 
-rlwrap -z some\_filter
+    ```rlwrap -z some\_filter```
 
 displays information about *some\_filter*
 
